@@ -21,10 +21,11 @@
 # to it, is the bash entry point and sources it. The public API is
 # rlocation, rlocate_or_fail, runfiles_export_envvars,
 # runfiles_current_repository and runfiles_rlocation_checked. Under bash the
-# caller's repository is detected from BASH_SOURCE and the functions are exported with `export -f`. Under any
-# other shell, runfiles_current_repository needs the caller's script path as
-# its argument, rlocation without a second argument assumes the main
-# repository, and every script has to source the library itself.
+# caller's repository is detected from BASH_SOURCE and the functions are
+# exported with `export -f`. Under any other shell,
+# runfiles_current_repository needs the caller's script path as its argument,
+# rlocation without a second argument assumes the main repository, and every
+# script has to source the library itself.
 #
 # README.md in this directory covers what a lookup costs, with measurements.
 #
@@ -84,9 +85,10 @@
 #       cat "$(rlocation my_workspace/path/to/my/data.txt)"
 #
 #     rlocation prints an empty line and returns 0 for a path missing from a
-#     manifest. rlocate_or_fail returns 1 with an error on stderr instead and
-#     optionally checks the path with `test`; under `set -e`, a plain
-#     assignment (not `local` or `export`) then aborts the script:
+#     manifest, and passes an absolute path through unchecked.
+#     rlocate_or_fail returns 1 with an error on stderr instead when the path
+#     does not exist, and optionally checks it with `test`; under `set -e`, a
+#     plain assignment (not `local` or `export`) then aborts the script:
 #
 #       tool="$(rlocate_or_fail my_workspace/path/to/tool -x)"
 #
@@ -826,8 +828,9 @@ rlocation() {
 }
 
 # Prints the runtime location of a data-dependency like rlocation, but returns
-# 1 with an error on stderr when there is none, which rlocation does not do
-# when a manifest is in use. With a test_flag, the path must also pass
+# 1 with an error on stderr when it does not exist, which rlocation does not do
+# for a path missing from a manifest or for an absolute path. With a
+# test_flag, one of test's unary file operators, the path must also pass
 # `test <test_flag>`, e.g. -x for an executable.
 #
 #   rlocate_or_fail <rlocation_path> [test_flag [source_repo]]
@@ -842,23 +845,44 @@ rlocation() {
 #
 #   tool="$(rlocate_or_fail my_repo/path/to/tool -x)"
 rlocate_or_fail() {
+  __runfiles_debug "INFO[runfiles.sh]: rlocate_or_fail($1): start"
+  # -N is left out: dash's test does not know it.
+  case "${2:-}" in
+    ''|-b|-c|-d|-e|-f|-g|-G|-h|-k|-L|-O|-p|-r|-s|-S|-u|-w|-x) ;;
+    *)
+      printf '%s\n' >&2 \
+        "ERROR[runfiles.sh]: rlocate_or_fail($1): invalid test_flag ($2)" \
+        "usage: rlocate_or_fail <rlocation_path> [test_flag [source_repo]]" \
+        "  test_flag: one of -b -c -d -e -f -g -G -h -k -L -O -p -r -s -S -u -w -x"
+      return 1
+      ;;
+  esac
   if [ -n "${3+x}" ]; then
     _rf_of_path=$(rlocation "$1" "$3") || _rf_of_path=
-  elif [ -n "${BASH_VERSION:-}" ] && [ -f "${RUNFILES_REPO_MAPPING:-}" ]; then
-    # Idx 1 is rlocate_or_fail's caller, whose repository rlocation would have
-    # detected had it been called directly; an empty result is the main
-    # repository. The status is ignored, as in rlocation.
+  elif [ -n "${BASH_VERSION:-}" ] && [ -f "${RUNFILES_REPO_MAPPING:-}" ] &&
+    ! __runfiles_is_abs "$1" && [ "${1#*/}" != "$1" ] && [ -n "${1#*/}" ]; then
+    # Only a path with a repository mapping lookup ahead of it, as rlocation
+    # decides, needs the caller's repository. Idx 1 is rlocate_or_fail's
+    # caller, whose repository rlocation would have detected had it been
+    # called directly; an empty result is the main repository. The status is
+    # ignored, as in rlocation.
     __runfiles_current_repository 1 || true
     _rf_of_path=$(rlocation "$1" "$_rf_cr_out") || _rf_of_path=
   else
     _rf_of_path=$(rlocation "$1") || _rf_of_path=
   fi
   if [ -z "$_rf_of_path" ]; then
-    echo >&2 "ERROR[runfiles.sh]: rlocate_or_fail($1): cannot find runfile"
+    printf '%s\n' "ERROR[runfiles.sh]: rlocate_or_fail($1): cannot find runfile" >&2
+    return 1
+  fi
+  # rlocation passes an absolute path through unchecked; every other path it
+  # prints has already passed this check.
+  if ! [ -e "$_rf_of_path" ]; then
+    printf '%s\n' "ERROR[runfiles.sh]: rlocate_or_fail($1): ($_rf_of_path) does not exist" >&2
     return 1
   fi
   if [ -n "${2:-}" ] && ! test "$2" "$_rf_of_path"; then
-    echo >&2 "ERROR[runfiles.sh]: rlocate_or_fail($1): ($_rf_of_path) does not pass test $2"
+    printf '%s\n' "ERROR[runfiles.sh]: rlocate_or_fail($1): ($_rf_of_path) does not pass test $2" >&2
     return 1
   fi
   printf '%s\n' "$_rf_of_path"

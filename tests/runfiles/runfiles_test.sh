@@ -1244,6 +1244,73 @@ test_rlocate_or_fail_directory_based() {
   assert_rlocate_or_fail_lookups "$RUNFILES_DIR/a"
 }
 
+# rlocation passes an absolute path through unchecked; rlocate_or_fail
+# requires it to exist.
+test_rlocate_or_fail_absolute_path() {
+  tmpdir="$TEST_TMPDIR/test_rlocate_or_fail_absolute_path"
+  rm -rf "$tmpdir"
+  export RUNFILES_DIR="$tmpdir/mock/runfiles"
+  export RUNFILES_MANIFEST_FILE=
+  mkdir -p "$RUNFILES_DIR"
+  touch "$tmpdir/file"
+  . "$runfiles_lib_path"
+
+  [ "$(rlocation "$tmpdir/missing")" = "$tmpdir/missing" ] \
+    || fail "expected rlocation to pass the absolute path through"
+  [ "$(rlocate_or_fail "$tmpdir/file")" = "$tmpdir/file" ] || fail
+  [ "$(rlocate_or_fail "$tmpdir/file" -f)" = "$tmpdir/file" ] || fail
+  expected_error="($tmpdir/missing) does not exist"
+  assert_rlocate_or_fail_fails "$tmpdir/missing"
+  assert_rlocate_or_fail_fails "$tmpdir/missing" -f
+  expected_error="($tmpdir/file) does not pass test -d"
+  assert_rlocate_or_fail_fails "$tmpdir/file" -d
+}
+
+# A test_flag that is not a unary file operator is a usage error, reported
+# before any lookup.
+test_rlocate_or_fail_invalid_test_flag() {
+  tmpdir="$TEST_TMPDIR/test_rlocate_or_fail_invalid_test_flag"
+  rm -rf "$tmpdir"
+  export RUNFILES_DIR="$tmpdir/mock/runfiles"
+  export RUNFILES_MANIFEST_FILE=
+  mkdir -p "$RUNFILES_DIR/a"
+  touch "$RUNFILES_DIR/a/file"
+  . "$runfiles_lib_path"
+
+  for flag in -q x -N -t -n -z -ef "-f -o"; do
+    if _rof_out=$(rlocate_or_fail a/file "$flag" 2>"$tmpdir/stderr"); then
+      fail "expected rlocate_or_fail a/file $flag to fail, got: $_rof_out"
+    fi
+    [ -z "$_rof_out" ] || fail "expected no output for test_flag $flag, got: $_rof_out"
+    _rof_err=$(cat "$tmpdir/stderr")
+    case "$_rof_err" in
+      *"ERROR[runfiles.sh]: rlocate_or_fail(a/file): invalid test_flag ($flag)"*"usage: rlocate_or_fail <rlocation_path> [test_flag [source_repo]]"*) ;;
+      *) fail "expected a usage error for test_flag $flag, got: $_rof_err" ;;
+    esac
+    case "$_rof_err" in
+      *"does not pass test"*) fail "unexpected test failure message for test_flag $flag: $_rof_err" ;;
+    esac
+  done
+}
+
+# The error names the path exactly as given, even where dash's echo would
+# interpret its backslashes.
+test_rlocate_or_fail_message_keeps_backslashes() {
+  tmpdir="$TEST_TMPDIR/test_rlocate_or_fail_message_keeps_backslashes"
+  rm -rf "$tmpdir"
+  export RUNFILES_DIR="$tmpdir/mock/runfiles"
+  export RUNFILES_MANIFEST_FILE=
+  mkdir -p "$RUNFILES_DIR"
+  . "$runfiles_lib_path"
+
+  expected_error="cannot find runfile"
+  assert_rlocate_or_fail_fails 'a\cb\n/missing'
+  case "$_rof_err" in
+    *'rlocate_or_fail(a\cb\n/missing): cannot find runfile') ;;
+    *) fail "expected the backslashes intact, got: $_rof_err" ;;
+  esac
+}
+
 # A failed lookup aborts a `set -e` script at a plain assignment.
 test_rlocate_or_fail_aborts_under_set_e() {
   tmpdir="$TEST_TMPDIR/test_rlocate_or_fail_aborts_under_set_e"
@@ -1303,7 +1370,7 @@ test_rlocate_or_fail_auto_detects_source_repo_under_bash() {
 some_repo+,dep,realdep+
 EOF
   for caller in "$root/some_repo+/pkg/caller.sh" "$root/_main/pkg/caller.sh"; do
-    printf '#!/bin/bash\n. "%s"\nrlocate_or_fail dep/foo -f\n' "$runfiles_lib_path" > "$caller"
+    printf '#!/usr/bin/env bash\n. "%s"\nrlocate_or_fail dep/foo -f\n' "$runfiles_lib_path" > "$caller"
   done
   cat > "$tmpdir/manifest" <<EOF
 _repo_mapping $root/_repo_mapping
@@ -1367,6 +1434,9 @@ main() {
     test_manifest_path_with_equals_sign
     test_rlocate_or_fail_manifest_based
     test_rlocate_or_fail_directory_based
+    test_rlocate_or_fail_absolute_path
+    test_rlocate_or_fail_invalid_test_flag
+    test_rlocate_or_fail_message_keeps_backslashes
     test_rlocate_or_fail_aborts_under_set_e
     test_rlocate_or_fail_with_repo_mapping
     test_rlocate_or_fail_auto_detects_source_repo_under_bash
