@@ -1170,6 +1170,163 @@ test_manifest_path_with_equals_sign() {
   [ "$actual" = "$tmpdir/f" ] || fail "expected the snippet to find the library through out=1.manifest, got: $actual"
 }
 
+# Asserts that `rlocate_or_fail $@` fails with nothing on stdout and the error
+# for its first argument, ending in $expected_error, on stderr.
+assert_rlocate_or_fail_fails() {
+  if _rof_out=$(rlocate_or_fail "$@" 2>"$tmpdir/stderr"); then
+    fail "expected rlocate_or_fail $* to fail, got: $_rof_out"
+  fi
+  [ -z "$_rof_out" ] || fail "expected no output from rlocate_or_fail $*, got: $_rof_out"
+  _rof_err=$(cat "$tmpdir/stderr")
+  case "$_rof_err" in
+    *"ERROR[runfiles.sh]: rlocate_or_fail($1): "*"$expected_error") ;;
+    *) fail "unexpected stderr from rlocate_or_fail $*: $_rof_err" ;;
+  esac
+}
+
+# The lookups shared by the manifest and directory tests: a/file and a/exe
+# exist under $1, a/missing does not, and a/gone is listed but deleted.
+assert_rlocate_or_fail_lookups() {
+  [ "$(rlocate_or_fail a/file)" = "$1/file" ] || fail
+  [ "$(rlocate_or_fail a/file -f)" = "$1/file" ] || fail
+  [ "$(rlocate_or_fail a -d)" = "$1" ] || fail
+  # An empty test_flag tests nothing.
+  [ "$(rlocate_or_fail a/file "")" = "$1/file" ] || fail
+
+  expected_error="cannot find runfile"
+  assert_rlocate_or_fail_fails a/missing
+  assert_rlocate_or_fail_fails a/missing -f
+  assert_rlocate_or_fail_fails a/gone
+  assert_rlocate_or_fail_fails ../a/file
+
+  # MSYS bash judges -x by extension and shebang rather than mode bits.
+  if ! is_windows; then
+    [ "$(rlocate_or_fail a/exe -x)" = "$1/exe" ] || fail
+    expected_error="($1/file) does not pass test -x"
+    assert_rlocate_or_fail_fails a/file -x
+  fi
+  expected_error="($1/file) does not pass test -d"
+  assert_rlocate_or_fail_fails a/file -d
+}
+
+# rlocation prints an empty line and returns 0 for a path missing from the
+# manifest, which is the case rlocate_or_fail exists for.
+test_rlocate_or_fail_manifest_based() {
+  tmpdir="$TEST_TMPDIR/test_rlocate_or_fail_manifest_based"
+  rm -rf "$tmpdir"
+  mkdir -p "$tmpdir/a"
+  touch "$tmpdir/a/file" "$tmpdir/a/exe"
+  chmod +x "$tmpdir/a/exe"
+  export RUNFILES_DIR=
+  export RUNFILES_MANIFEST_FILE="$tmpdir/foo.runfiles_manifest"
+  cat > "$RUNFILES_MANIFEST_FILE" <<EOF
+a $tmpdir/a
+a/file $tmpdir/a/file
+a/exe $tmpdir/a/exe
+a/gone $tmpdir/a/gone
+EOF
+  . "$runfiles_lib_path"
+
+  [ -z "$(rlocation a/missing)" ] || fail "expected rlocation to print an empty line"
+  assert_rlocate_or_fail_lookups "$tmpdir/a"
+}
+
+test_rlocate_or_fail_directory_based() {
+  tmpdir="$TEST_TMPDIR/test_rlocate_or_fail_directory_based"
+  rm -rf "$tmpdir"
+  export RUNFILES_DIR="$tmpdir/mock/runfiles"
+  export RUNFILES_MANIFEST_FILE=
+  mkdir -p "$RUNFILES_DIR/a"
+  touch "$RUNFILES_DIR/a/file" "$RUNFILES_DIR/a/exe"
+  chmod +x "$RUNFILES_DIR/a/exe"
+  . "$runfiles_lib_path"
+
+  assert_rlocate_or_fail_lookups "$RUNFILES_DIR/a"
+}
+
+# A failed lookup aborts a `set -e` script at a plain assignment.
+test_rlocate_or_fail_aborts_under_set_e() {
+  tmpdir="$TEST_TMPDIR/test_rlocate_or_fail_aborts_under_set_e"
+  rm -rf "$tmpdir"
+  mkdir -p "$tmpdir"
+  echo "a/file $tmpdir/file" > "$tmpdir/manifest"
+  # shellcheck disable=SC2016  # $(...) is for the generated script
+  printf 'set -e\n. "%s"\nx="$(rlocate_or_fail a/missing)"\necho reached\n' \
+    "$runfiles_lib_path" > "$tmpdir/script.sh"
+
+  if output=$(RUNFILES_DIR='' RUNFILES_MANIFEST_FILE="$tmpdir/manifest" sh "$tmpdir/script.sh" 2>&1); then
+    fail "expected the script to abort, got: $output"
+  fi
+  [ "${output#*reached}" = "$output" ] || fail "expected the script not to run past the lookup"
+}
+
+# The source repository given as the third argument selects the repository
+# mapping, as rlocation's second does. Without it, a caller in the main
+# repository gets the main repository's mapping, under any shell.
+test_rlocate_or_fail_with_repo_mapping() {
+  tmpdir="$TEST_TMPDIR/test_rlocate_or_fail_with_repo_mapping"
+  rm -rf "$tmpdir"
+  export RUNFILES_DIR="$tmpdir/mock/runfiles"
+  export RUNFILES_MANIFEST_FILE=
+  mkdir -p "$RUNFILES_DIR/realdep+" "$RUNFILES_DIR/mainrepo_dep+"
+  touch "$RUNFILES_DIR/realdep+/foo" "$RUNFILES_DIR/mainrepo_dep+/foo"
+  cat > "$RUNFILES_DIR/_repo_mapping" <<EOF
+,dep,mainrepo_dep+
+some_repo+,dep,realdep+
+EOF
+  . "$runfiles_lib_path"
+
+  [ "$(rlocate_or_fail dep/foo "" some_repo+)" = "$RUNFILES_DIR/realdep+/foo" ] || fail
+  [ "$(rlocate_or_fail dep/foo -f some_repo+)" = "$RUNFILES_DIR/realdep+/foo" ] || fail
+  [ "$(rlocate_or_fail dep/foo "" "")" = "$RUNFILES_DIR/mainrepo_dep+/foo" ] || fail
+  [ "$(rlocate_or_fail dep/foo)" = "$RUNFILES_DIR/mainrepo_dep+/foo" ] || fail
+  expected_error="cannot find runfile"
+  assert_rlocate_or_fail_fails dep/foo "" other_repo+
+}
+
+# Under bash, rlocate_or_fail resolves the repository mapping from its
+# caller's repository, as rlocation does: wrapping rlocation must not shift the
+# lookup to another repository. Checked for a caller in another repository and
+# one in the main repository, with a runfiles directory and with a manifest.
+test_rlocate_or_fail_auto_detects_source_repo_under_bash() {
+  if ! command -v bash > /dev/null 2>&1; then
+    return 0
+  fi
+
+  tmpdir="$TEST_TMPDIR/test_rlocate_or_fail_auto_detects_source_repo_under_bash"
+  rm -rf "$tmpdir"
+  root="$tmpdir/mock/runfiles"
+  mkdir -p "$root/some_repo+/pkg" "$root/_main/pkg" "$root/realdep+" "$root/mainrepo_dep+"
+  touch "$root/realdep+/foo" "$root/mainrepo_dep+/foo"
+  cat > "$root/_repo_mapping" <<EOF
+,dep,mainrepo_dep+
+some_repo+,dep,realdep+
+EOF
+  for caller in "$root/some_repo+/pkg/caller.sh" "$root/_main/pkg/caller.sh"; do
+    printf '#!/bin/bash\n. "%s"\nrlocate_or_fail dep/foo -f\n' "$runfiles_lib_path" > "$caller"
+  done
+  cat > "$tmpdir/manifest" <<EOF
+_repo_mapping $root/_repo_mapping
+some_repo+/pkg/caller.sh $root/some_repo+/pkg/caller.sh
+_main/pkg/caller.sh $root/_main/pkg/caller.sh
+realdep+/foo $root/realdep+/foo
+mainrepo_dep+/foo $root/mainrepo_dep+/foo
+EOF
+
+  actual=$(RUNFILES_DIR="$root" RUNFILES_MANIFEST_FILE='' bash "$root/some_repo+/pkg/caller.sh")
+  [ "$actual" = "$root/realdep+/foo" ] \
+    || fail "directory: expected $root/realdep+/foo, got: $actual"
+  actual=$(RUNFILES_DIR="$root" RUNFILES_MANIFEST_FILE='' bash "$root/_main/pkg/caller.sh")
+  [ "$actual" = "$root/mainrepo_dep+/foo" ] \
+    || fail "directory: expected $root/mainrepo_dep+/foo, got: $actual"
+  actual=$(RUNFILES_DIR='' RUNFILES_MANIFEST_FILE="$tmpdir/manifest" bash "$root/some_repo+/pkg/caller.sh")
+  [ "$actual" = "$root/realdep+/foo" ] \
+    || fail "manifest: expected $root/realdep+/foo, got: $actual"
+  actual=$(RUNFILES_DIR='' RUNFILES_MANIFEST_FILE="$tmpdir/manifest" bash "$root/_main/pkg/caller.sh")
+  [ "$actual" = "$root/mainrepo_dep+/foo" ] \
+    || fail "manifest: expected $root/mainrepo_dep+/foo, got: $actual"
+}
+
 main() {
   manifest_file="${RUNFILES_MANIFEST_FILE:-}"
   dir="${RUNFILES_DIR:-}"
@@ -1208,6 +1365,11 @@ main() {
     test_survives_without_awk
     test_init_snippet_aborts_when_library_fails
     test_manifest_path_with_equals_sign
+    test_rlocate_or_fail_manifest_based
+    test_rlocate_or_fail_directory_based
+    test_rlocate_or_fail_aborts_under_set_e
+    test_rlocate_or_fail_with_repo_mapping
+    test_rlocate_or_fail_auto_detects_source_repo_under_bash
   "
   failure=0
   for t in $tests; do
