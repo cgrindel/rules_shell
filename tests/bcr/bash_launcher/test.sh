@@ -24,3 +24,14 @@ if [[ "${greeting}" != "hello from rules_shell" ]]; then
   echo "Expected 'hello from rules_shell', got '${greeting}'"
   exit 1
 fi
+
+checked_bin_path="$(rlocate_or_fail "rules_shell_tests/bash_launcher/bin.sh" -x)"
+if [[ "${checked_bin_path}" != "${bin_path}" ]]; then
+  echo "Expected rlocate_or_fail to return '${bin_path}', got '${checked_bin_path}'"
+  exit 1
+fi
+
+if rlocate_or_fail "rules_shell_tests/bash_launcher/missing.txt" >/dev/null 2>&1; then
+  echo "Expected rlocate_or_fail to fail for a missing runfile"
+  exit 1
+fi

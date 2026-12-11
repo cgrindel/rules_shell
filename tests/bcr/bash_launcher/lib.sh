@@ -14,6 +14,6 @@
 # limitations under the License.
 
 function get_greeting() {
-    greeting_path=$(rlocate_or_fail "rules_shell_tests/bash_launcher/greeting.txt" -f) || return 1
+    greeting_path=$(rlocation "rules_shell_tests/bash_launcher/greeting.txt")
     cat "${greeting_path}"
 }
