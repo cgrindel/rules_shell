@@ -827,6 +827,15 @@ rlocation() {
   runfiles_rlocation_checked "$_rf_rl_path"
 }
 
+# Print rlocate_or_fail's error for $1 with message $2, then any extra lines.
+__runfiles_or_fail_error() {
+  printf '%s\n' >&2 "ERROR[runfiles.sh]: rlocate_or_fail($1): $2"
+  shift 2
+  if [ "$#" -gt 0 ]; then
+    printf '%s\n' >&2 "$@"
+  fi
+}
+
 # Prints the runtime location of a data-dependency like rlocation, but returns
 # 1 with an error on stderr when it does not exist, which rlocation does not do
 # for a path missing from a manifest or for an absolute path. With a
@@ -850,8 +859,7 @@ rlocate_or_fail() {
   case "${2:-}" in
     ''|-b|-c|-d|-e|-f|-g|-G|-h|-k|-L|-O|-p|-r|-s|-S|-u|-w|-x) ;;
     *)
-      printf '%s\n' >&2 \
-        "ERROR[runfiles.sh]: rlocate_or_fail($1): invalid test_flag ($2)" \
+      __runfiles_or_fail_error "$1" "invalid test_flag ($2)" \
         "usage: rlocate_or_fail <rlocation_path> [test_flag [source_repo]]" \
         "  test_flag: one of -b -c -d -e -f -g -G -h -k -L -O -p -r -s -S -u -w -x"
       return 1
@@ -872,17 +880,17 @@ rlocate_or_fail() {
     _rf_of_path=$(rlocation "$1") || _rf_of_path=
   fi
   if [ -z "$_rf_of_path" ]; then
-    printf '%s\n' "ERROR[runfiles.sh]: rlocate_or_fail($1): cannot find runfile" >&2
+    __runfiles_or_fail_error "$1" "cannot find runfile"
     return 1
   fi
   # rlocation passes an absolute path through unchecked; every other path it
   # prints has already passed this check.
   if ! [ -e "$_rf_of_path" ]; then
-    printf '%s\n' "ERROR[runfiles.sh]: rlocate_or_fail($1): ($_rf_of_path) does not exist" >&2
+    __runfiles_or_fail_error "$1" "($_rf_of_path) does not exist"
     return 1
   fi
   if [ -n "${2:-}" ] && ! test "$2" "$_rf_of_path"; then
-    printf '%s\n' "ERROR[runfiles.sh]: rlocate_or_fail($1): ($_rf_of_path) does not pass test $2" >&2
+    __runfiles_or_fail_error "$1" "($_rf_of_path) does not pass test $2"
     return 1
   fi
   printf '%s\n' "$_rf_of_path"
@@ -1277,6 +1285,7 @@ if [ -n "${BASH_VERSION:-}" ]; then
     __runfiles_current_repository \
     __runfiles_normalize_rlocation_path \
     __runfiles_resolve_manifest_target \
+    __runfiles_or_fail_error \
     rlocation \
     rlocate_or_fail \
     runfiles_export_envvars \

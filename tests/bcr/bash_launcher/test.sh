@@ -31,7 +31,12 @@ if [[ "${checked_bin_path}" != "${bin_path}" ]]; then
   exit 1
 fi
 
-if rlocate_or_fail "rules_shell_tests/bash_launcher/missing.txt" >/dev/null 2>&1; then
+if missing_err="$(rlocate_or_fail "rules_shell_tests/bash_launcher/missing.txt" 2>&1 >/dev/null)"; then
   echo "Expected rlocate_or_fail to fail for a missing runfile"
+  exit 1
+fi
+expected_err="ERROR[runfiles.sh]: rlocate_or_fail(rules_shell_tests/bash_launcher/missing.txt): cannot find runfile"
+if [[ "${missing_err}" != "${expected_err}" ]]; then
+  echo "Expected rlocate_or_fail to print '${expected_err}', got '${missing_err}'"
   exit 1
 fi
